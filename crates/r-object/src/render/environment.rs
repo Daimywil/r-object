@@ -646,25 +646,26 @@ fn ggx_halves(roughness: f32, samples: u32) -> Vec<Vec3> {
 
 /// A column of [`brdf_lut`]: (scale, bias) of F0 at a roughness and each of the N·V, over the roughness' half vectors
 /// ([`ggx_halves`]). One half vector after another for all the angles, in a loop over plain numbers without a branch, which the
-/// compiler works out several angles at a time.
+/// compiler works out several angles at a time: a light under the surface counts for nothing by its N·L of 0, not by a condition.
 fn split_sums_over(halves: &[Vec3], roughness: f32, angles: &[f32]) -> Vec<[f32; 2]> {
 	let a2 = (roughness * roughness).powi(2);
 	// the view's x (it lies in the xz plane), and the light's side of the visibility's divisor over its N·L
 	let across: Vec<f32> = angles.iter().map(|n_dot_v| (1.0 - n_dot_v * n_dot_v).sqrt()).collect();
 	let light_side: Vec<f32> = angles.iter().map(|n_dot_v| (n_dot_v * n_dot_v * (1.0 - a2) + a2).sqrt()).collect();
 	let (mut scales, mut biases) = (vec![0.0f32; angles.len()], vec![0.0f32; angles.len()]);
+	// (`f32::max` takes a browser twice as long: it has to mind a NaN)
+	let positive = |cosine: f32| if cosine > 0.0 { cosine } else { 0.0 };
 	for h in halves {
 		let n_dot_h = h.z.max(1e-6);
 		for ((((scale, bias), &n_dot_v), &across), &light_side) in scales.iter_mut().zip(&mut biases).zip(angles).zip(&across).zip(&light_side) {
 			let v_dot_h = across * h.x + n_dot_v * h.z;
-			let n_dot_l = 2.0 * v_dot_h * h.z - n_dot_v;
-			let v_dot_h = v_dot_h.max(0.0);
+			let n_dot_l = positive(2.0 * v_dot_h * h.z - n_dot_v);
+			let v_dot_h = positive(v_dot_h);
 			let g = 2.0 * n_dot_v * n_dot_l / (n_dot_l * light_side + n_dot_v * (n_dot_l * n_dot_l * (1.0 - a2) + a2).sqrt());
 			let g_vis = g * v_dot_h / (n_dot_h * n_dot_v);
 			let fc = (1.0 - v_dot_h).powi(5);
-			let lit = n_dot_l > 0.0;
-			*scale += if lit { (1.0 - fc) * g_vis } else { 0.0 };
-			*bias += if lit { fc * g_vis } else { 0.0 };
+			*scale += (1.0 - fc) * g_vis;
+			*bias += fc * g_vis;
 		}
 	}
 	scales.iter().zip(&biases).map(|(scale, bias)| [scale / halves.len() as f32, bias / halves.len() as f32]).collect()
